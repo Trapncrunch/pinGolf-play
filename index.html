@@ -52,6 +52,10 @@ textarea{display:block;width:100%;padding:10px;border:1px solid #bfccbf;border-r
 <input type=file accept=".csv,.json,text/csv,application/json" id=upload aria-label="Import scores"><p id=importMsg role=status></p>
 </details>
 <article>
+<details id=mapAccess><summary>Pinball Map access · token required</summary>
+<p class=muted>Use a token approved for PinGolf. Sent only to Pinball Map for the lookup and kept in this tab until reload. Your lineup stays saved.</p>
+<a href="https://www.pinballmap.com/api_token" target=_blank rel=noreferrer>Request a token ↗</a>
+<label>Pinball Map token<input id=mapKey type=password autocomplete=off autocapitalize=none spellcheck=false></label></details>
 <label>Find a venue on Pinball Map<input id=query placeholder="Venue name, e.g. Ruckus Room" type=search></label>
 <button class=primary id=lookup>Find venues</button><p id=mapMsg role=status></p><div id=places></div>
 <a href="https://pinballmap.com/" target=_blank rel=noopener>Pinball Map ↗</a>
@@ -62,7 +66,7 @@ textarea{display:block;width:100%;padding:10px;border:1px solid #bfccbf;border-r
 </article>
 <div class=row><h2 id=venueTitle>My lineup</h2><button class=link id=empty>Clear lineup</button></div>
 <p class=muted>Cabinet goals come from real designs. Machines without a match need a high score to play. Check editions before drawing. Tap a machine for options.</p>
-<div id=cabs></div>
+<div id=venueLink></div><div id=cabs></div>
 </div>
 <section class=grid>
 <label>Holes<select id=n><option>3<option>6<option selected>9<option>18</select></label>
@@ -192,7 +196,8 @@ function venuePool(){
 }
 function renderCabs(){
  el('scoreCount').textContent='Cabinet scores · '+Object.keys(bank).filter(id=>personal[id]).length+' saved · Import';
- el('venueTitle').textContent=place||'My lineup';
+ el('venueTitle').textContent=place.name||place||'My lineup';
+ el('venueLink').innerHTML=place.id?'<a target=_blank rel=noreferrer href="https://pinballmap.com/map?by_location_id='+Number(place.id)+'">View this lineup on Pinball Map ↗</a>':'';
  el('empty').hidden=!line.length;
  el('suggestions').innerHTML=[...new Set([...physical.map(t=>t.name),...Object.values(bank).map(label)])].sort().map(n=>'<option value="'+esc(n)+'"></option>').join('');
  const opts=physical.slice().sort((a,b)=>a.name.localeCompare(b.name));
@@ -226,9 +231,12 @@ el('empty').onclick=()=>{if(confirm('Clear this lineup? Your cabinet scores will
 function machines(l){return (l.location_machine_xrefs||[]).map(x=>x.machine).filter(x=>x?.name)}
 el('lookup').onclick=async()=>{
  const q=el('query').value.trim(),msg=el('mapMsg');if(q.length<3){msg.textContent='Type at least three letters.';return}
+ const token=el('mapKey').value.trim();
+ if(!token){el('mapAccess').open=true;msg.textContent='Enter your Pinball Map token above or paste your lineup below.';return}
  msg.textContent='Checking Pinball Map…';el('places').innerHTML='';el('lookup').disabled=true;
  try{
- const res=await fetch('https://pinballmap.com/api/v1/locations.json?by_location_name='+encodeURIComponent(q),{signal:AbortSignal.timeout(15000)});
+ const res=await fetch('https://pinballmap.com/api/v1/locations.json?by_location_name='+encodeURIComponent(q)+'&api_token='+encodeURIComponent(token),{cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(15000)});
+ if([401,403].includes(res.status)){msg.textContent='Check your Pinball Map token or use manual entry.';el('mapAccess').open=true;return}
  if(!res.ok)throw Error();
  places=(await res.json()).locations.filter(l=>machines(l).length);
  msg.textContent=places.length?'Choose a venue to load its machines.':'No lineups found. Try part of the name or enter machines below.';
@@ -238,7 +246,7 @@ el('lookup').onclick=async()=>{
 };
 el('places').onclick=e=>{
  const l=places[e.target.dataset.venue];if(!l||line.length&&!confirm('Replace this lineup with the selected venue?'))return;
- place=l.name;line=[];addLine(machines(l));el('places').innerHTML='';el('mapMsg').textContent=line.length+' machines loaded.'
+ place={name:l.name,id:Number(l.id)};line=[];addLine(machines(l));el('places').innerHTML='';el('mapMsg').textContent=line.length+' machines loaded.'
 };
 for(const [id,button] of [['query','lookup'],['cab','addCab']])el(id).onkeydown=e=>{if(e.key==='Enter')el(button).click()};
 function switchTab(on){
