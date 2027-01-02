@@ -45,6 +45,9 @@ textarea{display:block;width:100%;padding:10px;border:1px solid #bfccbf;border-r
 <div id=notice role=status></div>
 <div id=setup hidden>
 <div class=row><h1>Build a course</h1><button id=resume>Resume</button></div>
+<details id=courseHistory><summary>Course history</summary>
+<p class=muted>Saved on this device after your first score. Replay starts a separate attempt with the same holes and targets.</p>
+<div id=attempts></div><button id=older hidden>Show older rounds</button></details>
 <div class=row id=tabs><button id=home>Home Course</button><button id=away>Open Course</button></div>
 <div id=venue hidden>
 <details id=scoresBox><summary id=scoreCount>Import cabinet scores</summary>
@@ -401,8 +404,44 @@ function hole(t,d,prior=false){
  const feat=!prior&&t.feature?.level===d&&Math.random()<(t.feature.kind==='Multiball'||!(/multiball/i.test(t.goals[d])) ? .8 : .2);
  return {id:t.id,d,app,scoreOnly:!!t.physical&&!t.hasGoal,prior,feat:!!feat,s:0,...target(t,d,prior)}
 }
-function resetOK(){return !card.some(h=>h.s)||confirm('Replace this scorecard? Save a copy first if you want to keep it.')}
+let roundId,started,venueName,historyLimit=8;
+const archivePrefix='pg-attempt-';
+function identify(venue=''){
+ started=Date.now();roundId=started.toString(36)+'-'+Math.random().toString(36).slice(2);venueName=venue
+}
+function validRound(r){
+ return Array.isArray(r?.card)&&r.card.length&&Array.isArray(r.settings)&&r.card.every(h=>typeof h?.id==='string'&&byId(h.id)&&(!h.feat||byId(h.id).feature)&&[0,...choices].includes(h.s))
+}
+function rounds(){
+ try{return Object.keys(localStorage).filter(k=>k.startsWith(archivePrefix)).map(k=>read(k,null)).filter(validRound).sort((a,b)=>b.started-a.started)}
+ catch{return []}
+}
+function showCourses(){
+ const all=rounds();
+ el('older').hidden=all.length<=historyLimit;
+ el('attempts').innerHTML=all.slice(0,historyLimit).map(r=>{
+ const played=r.card.filter(h=>h.s),done=played.length===r.card.length;
+ const title=r.card[0].app==='IRL'?'Open Course':'Home Course';
+ const names=r.card.map(h=>byId(h.id).name);
+ const when=r.started?new Date(r.started).toLocaleString(undefined,{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}):'Previous round';
+ return `<article style="overflow-wrap:anywhere"><small>${title} · ${r.card.length===1?'Practice':r.card.length+' holes'}</small>
+ <div class=muted>${when}</div>${r.venueName?'<b>'+esc(r.venueName)+'</b>':''}
+ <h2>${done?'Final':played.length+' of '+names.length+' played'} · ${played.reduce((a,h)=>a+h.s,0)} strokes</h2>
+ <p class=muted>${names.slice(0,3).join(' / ')}${names.length>3?' + '+(names.length-3)+' more':''}</p>
+ <div class=grid><button class=primary data-load="${esc(r.roundId)}">${done?'Scorecard':'Resume'}</button><button data-again="${esc(r.roundId)}">Replay</button></div></article>`
+ }).join('')||'<p>No scored rounds yet.</p>'
+}
+el('courseHistory').ontoggle=()=>{if(el('courseHistory').open){historyLimit=8;showCourses()}};
+el('older').onclick=()=>{historyLimit+=8;showCourses()};
+el('attempts').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ const r=read(archivePrefix+(b.dataset.load||b.dataset.again),null);
+ if(!validRound(r)){showCourses();return}
+ loadRound(r);
+ if(b.dataset.again)replay();else render()
+};
 function start(holes){
+ identify(holes[0].app==='IRL'?place.name||place:'');
  card=holes;pos=0;editing=fromSummary=false;mode=el('win').value;
  el('error').textContent='';render()
 }
@@ -424,7 +463,7 @@ function draw(){
  const a=pool(),n=+el('n').value,prior=!wild&&el('filter').value==='prior';
  if(prior&&n!==3){el('error').textContent='Past course picks uses 3 holes.';return}
  if(a.length<n){el('error').textContent='Only '+a.length+' eligible. Choose fewer holes or expand your lineup.';return}
- if(!resetOK())return;
+
  const tables=shuffle(a).slice(0,n);
  // Select tables uniformly first. Only then prefer difficulty assignments
  // that offer more multiballs and table-specific features.
@@ -441,15 +480,17 @@ function draw(){
  start(grouped(tables.map((t,i)=>hole(t,prior?t.prior.level:d[i],prior))))
 }
 el('draw').onclick=draw;
-el('drill').onclick=()=>{if(resetOK())start([hole(byId(el('single').value),el('level').selectedIndex)])};
+el('drill').onclick=()=>{start([hole(byId(el('single').value),el('level').selectedIndex)])};
 function setup(){
- el('setup').hidden=false;el('menu').hidden=true;el('results').hidden=el('dock').hidden=el('play').hidden=true;
+ el('courseHistory').open=false;el('setup').hidden=false;el('menu').hidden=true;el('results').hidden=el('dock').hidden=el('play').hidden=true;
  el('resume').hidden=!card.length;el('resume').textContent=pos===card.length?'Scorecard':'Resume';
  switchTab(card[0]?.app==='IRL'||(!card.length&&wild));el('play').className='';if(card[pos]&&card[pos].app!=='IRL'){el('record').value=card[pos].id;el('record').onchange()}count();window.scrollTo(0,0)
 }
 el('resume').onclick=()=>render();el('menu').onclick=setup;
 function persist(){
- write('pg-round-2',{card,mode,pos,editing,fromSummary,settings:controls.map(k=>el(k).value)})
+ const snapshot={roundId,started,venueName,card,mode,pos,editing,fromSummary,settings:controls.map(k=>el(k).value)};
+ write('pg-round-2',snapshot);
+ if(card.some(h=>h.s))write(archivePrefix+roundId,snapshot)
 }
 function tally(){
  const a=card.filter(h=>h.s),sum=a.reduce((v,h)=>v+h.s,0),v=sum-a.length*3;
@@ -542,7 +583,9 @@ function score(s){
 }
 function edit(i){fromSummary=pos===card.length;editing=true;pos=i;render()}
 function cancelEdit(){pos=fromSummary?card.length:card.findIndex(h=>!h.s);editing=fromSummary=false;render()}
-function replay(){if(resetOK()){card.forEach(h=>{h.s=0;delete h.key});pos=0;editing=fromSummary=false;render()}}
+function replay(){
+ identify(venueName);card=card.map(({key,...h})=>({...h,s:0}));pos=0;editing=fromSummary=false;render()
+}
 function courseName(h){return h.app==='IRL'?'Open Course':'Home Course · '+h.app}
 function render(){
  persist();
@@ -589,10 +632,21 @@ el('dock').onclick=e=>{
 };
 el('play').onclick=e=>{const b=e.target.closest('[data-rate]');if(b)reviewHole(+b.dataset.rate)};
 el('results').onclick=e=>{el('play').onclick(e);const b=e.target.closest('[data-edit]');if(b)edit(+b.dataset.edit)};
+function loadRound(r){
+ ({card,mode,roundId,started,venueName}=r);
+ pos=card.findIndex(h=>!h.s);if(pos<0)pos=card.length;
+ editing=fromSummary=false;
+ controls.forEach((k,i)=>el(k).value=r.settings[i])
+}
 function restore(){
  const r=read('pg-round-2',null);
- if(!r?.card?.length||!r.card.every(h=>byId(h.id)&&(!h.feat||byId(h.id).feature)&&[0,...choices].includes(h.s)))return false;
- ({card,mode,pos,editing,fromSummary}=r);controls.forEach((k,i)=>el(k).value=r.settings[i]);return true
+ if(!validRound(r))return false;
+ loadRound(r);
+ if(!roundId){
+ identify();started=Date.parse(card.map(entry).find(Boolean)?.date)||0;
+ persist()
+ }
+ return true
 }
-list();if(restore())render();else if(pool().length>=9)draw();else setup()
+list();restore();setup()
 </script></body></html>
