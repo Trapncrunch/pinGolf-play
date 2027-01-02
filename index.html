@@ -70,7 +70,7 @@ body:has(#drawer[open]){overflow:hidden}
 </article>
 <div class=row><h2 id=venueTitle>My lineup</h2><button class=link id=empty>Clear lineup</button></div>
 <p class=muted>Tap a machine to check its edition or choose a saved best. Unmatched cabinets need a score. New cabinets with goals can play without one.</p>
-<div id=venueLink></div><div id=cabs></div>
+<p id=venueAddress class=muted></p><div id=venueLink></div><div id=cabs></div>
 </div>
 <section class=grid>
 <label>Holes<select id=n><option>3<option>6<option selected>9<option>18</select></label>
@@ -94,7 +94,7 @@ body:has(#drawer[open]){overflow:hidden}
 <p class=muted>Choose your PinGolf Pindigo JSON or a CSV with machine and score columns. Optional manufacturer and year help distinguish editions. Higher scores win. Saved only in this browser.</p>
 <input type=file accept=".csv,.json,text/csv,application/json" id=upload aria-label="Import scores"><p id=importMsg role=status></p>
 </section><section hidden id=mapPaste>
-<p>Open the venue on <a href="https://pinballmap.com/" target=_blank rel=noopener>Pinball Map ↗</a>. Copy the machine list, or take a screenshot and use Live Text to copy the names. Paste one machine per line.</p>
+<p>Open the venue on <a href="https://pinballmap.com/" target=_blank rel=noopener>Pinball Map ↗</a>. Paste the venue name, address, link and machines together here to save a venue on this device. For a list of names only, paste one per line and tap Review lineup.</p>
 <textarea id=batch placeholder="Jaws (Pro) (Stern, 2024)&#10;Twilight Zone&#10;PIN•BOT" rows=5></textarea>
 <button id=reviewList class=primary>Review lineup</button>
 <div id=previewList></div><button id=addMany hidden class=action>Add selected machines</button></section><section hidden id=drills>
@@ -248,6 +248,7 @@ function venuePool(){
 function renderCabs(){
  el('scoreCount').textContent='Cabinet scores · '+Object.keys(bank).filter(id=>personal[id]).length+' saved · Import';
  el('venueTitle').textContent=place.name||place||'My lineup';
+ el('venueAddress').textContent=place.address||'';
  el('venueLink').innerHTML=place.id?'<a target=_blank rel=noreferrer href="https://pinballmap.com/map?by_location_id='+Number(place.id)+'">View this lineup on Pinball Map ↗</a>':'';
  el('empty').hidden=!line.length;
  el('suggestions').innerHTML=[...new Set([...physical.map(t=>t.maker?label(t):t.id==='ZA007'?'Supersonic (Zaccaria, 1977)':t.name),...Object.values(bank).map(label)])].sort().map(n=>'<option value="'+esc(n)+'"></option>').join('');
@@ -290,24 +291,32 @@ el('addCab').onclick=()=>{
  el('roomMsg').textContent=line.length===n?'Already in this lineup.':label(bank[line.at(-1)])+' added.'
 };
 const rooms=read('pg-rooms',[]);
+function metadata({name,address,id}){return {name,address,id}}
+function roomIndex(v){
+ if(!v?.name)return -1;
+ if(v.id){
+ const exact=rooms.findIndex(r=>String(r.id)===String(v.id));if(exact>=0)return exact
+ }
+ return rooms.findIndex(r=>(!v.id||!r.id)&&r.name.toLowerCase()===v.name.toLowerCase())
+}
 function roomMenu(){
- el('venues').innerHTML=rooms.map((v,i)=>'<option value="'+i+'">'+esc(v.name)+' · '+v.ids.length+'</option>').join('')||'<option>None yet</option>';
+ el('venues').innerHTML=rooms.map((v,i)=>'<option value="'+i+'">'+esc(v.name)+' · '+v.ids.length+(v.address&&rooms.some(r=>r!==v&&r.name===v.name)?' · '+esc(v.address):'')+'</option>').join('')||'<option>None yet</option>';
  el('loadRoom').disabled=!rooms.length;
  el('roomName').value=place.name||'';
- const i=rooms.findIndex(v=>v.name===place.name);if(i>=0)el('venues').value=i
+ const i=roomIndex(place);if(i>=0)el('venues').value=i
 }
 el('saveRoom').onclick=()=>{
  const name=el('roomName').value.trim(),msg=el('roomMsg');
  if(!name||!line.length){msg.textContent='Name the venue and add at least one machine.';return}
- const i=rooms.findIndex(v=>v.name.toLowerCase()===name.toLowerCase());
+ const i=roomIndex(place.name===name?place:{name});
  if(i>=0&&!confirm('Update the stored lineup for '+name+'?'))return;
- rooms[i<0?rooms.length:i]={name,ids:[...line]};place={name};
+ place={...metadata(rooms[i]||{}),name};rooms[i<0?rooms.length:i]={...place,ids:[...line]};
  write('pg-rooms',rooms);storeCabs();roomMenu();renderCabs();msg.textContent='Saved on this device.'
 };
 el('loadRoom').onclick=()=>{
  const v=rooms[+el('venues').value];if(!v)return;
  if(line.length&&!confirm('Load '+v.name+'? Save any changes to your current lineup first.'))return;
- line=v.ids.filter(id=>bank[id]);place={name:v.name};storeCabs();roomMenu();renderCabs();el('roomMsg').textContent='Check for out-of-order machines before drawing.'
+ line=v.ids.filter(id=>bank[id]);place=metadata(v);storeCabs();roomMenu();renderCabs();el('roomMsg').textContent='Check for out-of-order machines before drawing.'
 };
 function parseLine(s){
  let name=s.trim().replace(/^(?:[-*•●▪✓]+|\d+[.)])\s*/,'').trim();
@@ -318,19 +327,63 @@ function parseLine(s){
  const manufacturer=suffix?.[1]||'',year=suffix?.[2]||'';
  return {name,manufacturer,year,match:design(name,manufacturer,year)}
 }
-let proposed=[];
-el('batch').oninput=()=>{el('addMany').hidden=true;el('previewList').innerHTML=''};
-el('reviewList').onclick=()=>{
- proposed=el('batch').value.split(/\r?\n/).map(parseLine).filter(Boolean);
+function parseShare(text){
+ const rows=text.split(/[\r\n\u2028\u2029]+/).map(x=>x.trim()).filter(Boolean);
+ let venue=null;
+ const at=rows.findIndex(x=>/^https?:\/\/(?:www\.)?pinballmap\.com\/map\/?\?/i.test(x));
+ if(at>=1&&at<=4&&!/\(.*[, ](?:19|20)\d{2}\)$/.test(rows[0])){
+ const id=new URL(rows[at]).searchParams.get('by_location_id');
+ if(/^\d+$/.test(id||'')){
+ venue={id,name:rows[0],address:rows.slice(1,at).join(', ')};
+ rows.splice(0,at+1)
+ }
+ }
+ return {venue,machines:rows.map(parseLine).filter(Boolean)}
+}
+function saveShare(venue,machines){
+ if(!machines.length)return false;
+ const i=roomIndex(venue),previous=rooms[i],current=rooms[roomIndex(place)];
+ const same=(a,b)=>a.length===b.length&&a.every(k=>b.includes(k));
+ if(line.length&&(!current||!same(line,current.ids))&&!confirm('Switch to '+venue.name+'? Unsaved lineup changes will be lost.'))return false;
+ const ids=[...new Set(machines.map(r=>register(r.name,r.manufacturer,r.year)).filter(Boolean))];
+ if(!ids.length)return false;
+ if(previous&&!same(ids,previous.ids)&&!confirm('Update '+venue.name+' from '+previous.ids.length+' to '+ids.length+' machines?'))return false;
+ place={...venue,address:venue.address||previous?.address||''};line=ids;
+ rooms[i<0?rooms.length:i]={...place,ids:[...ids]};
+ storeCabs();write('pg-rooms',rooms);
+ const saved=read('pg-rooms',[])[i<0?rooms.length-1:i];
+ const readBank=read('pg-cabs',{});
+ const ok=saved?.id===venue.id&&same(ids,saved.ids)&&ids.every(id=>readBank[id]);
+ if(drawer.open)drawer.close();
+ switchTab(true);
+ el('roomMsg').textContent=venue.name+' · '+ids.length+' machines'+(ok?' saved on this device.':' loaded. Check device storage before leaving.');
+ el('batch').value='';el('batch').oninput();window.scrollTo(0,0);
+ return true
+}
+let proposed=[],pendingVenue=null,pastePending=false;
+el('batch').onpaste=()=>{pastePending=true;setTimeout(()=>{pastePending=false},0)};
+el('batch').oninput=e=>{
+ pendingVenue=null;proposed=[];el('addMany').hidden=true;el('previewList').innerHTML='';
+ const pasted=pastePending||e?.inputType==='insertFromPaste';pastePending=false;
+ if(pasted)reviewBatch(true)
+};
+function reviewBatch(auto=false){
+ const {venue,machines}=parseShare(el('batch').value);
+ proposed=machines;pendingVenue=venue;
+ if(auto&&venue&&machines.length&&machines.every(m=>m.year)&&saveShare(venue,machines))return;
+ el('addMany').textContent=venue?'Save selected machines at '+venue.name:'Add selected machines';
  el('previewList').innerHTML=proposed.map((r,i)=>{
  const t=physical.find(t=>t.id===r.match);
- return '<label class=choose><input type=checkbox data-row="'+i+'" '+(t?'checked':'')+'><span>'+esc(r.name)+'<br><span class=muted>'+(t?esc(t.name)+' · '+esc(t.maker||'Matched'):'Check edition or add manually')+'</span></span></label>'
+ return '<label class=choose><input type=checkbox data-row="'+i+'" '+(t||venue?'checked':'')+'><span>'+esc(r.name)+'<br><span class=muted>'+(t?esc(t.name)+' · '+esc(t.maker||'Matched'):'Check edition or add manually')+'</span></span></label>'
  }).join('')||'Paste machine names above.';
+ if(venue)el('previewList').innerHTML='<b>'+esc(venue.name)+'</b><br>'+esc(venue.address)+'<p>'+machines.length+' machines</p>'+el('previewList').innerHTML;
  el('addMany').hidden=!proposed.length
 };
+el('reviewList').onclick=()=>reviewBatch();
 el('addMany').onclick=()=>{
  const selected=Array.from(document.querySelectorAll('[data-row]:checked'),b=>proposed[+b.dataset.row]);
  if(!selected.length)return;
+ if(pendingVenue)return saveShare(pendingVenue,selected);
  if(drawer.open)drawer.close();if(!wild)switchTab(true);
  addLine(selected);el('batch').value='';el('batch').oninput();el('roomMsg').textContent=line.length+' in lineup. Save the venue to use it next time.'
 };
