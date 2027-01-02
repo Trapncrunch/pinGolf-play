@@ -96,7 +96,7 @@ body:has(#drawer[open]){overflow:hidden}
 </section><section hidden id=mapPaste>
 <p>Open the venue on <a href="https://pinballmap.com/" target=_blank rel=noopener>Pinball Map ↗</a>. Paste the venue name, address, link and machines together here to save a venue on this device. For a list of names only, paste one per line and tap Review lineup.</p>
 <textarea id=batch placeholder="Jaws (Pro) (Stern, 2024)&#10;Twilight Zone&#10;PIN•BOT" rows=5></textarea>
-<button id=reviewList class=primary>Review lineup</button>
+<button id=reviewList class=primary>Detect venue &amp; review</button>
 <div id=previewList></div><button id=addMany hidden class=action>Add selected machines</button></section><section hidden id=drills>
 <section class=grid><label>All tables<select style="max-width:100%;width: min(70vw, 410px)" id=single></select></label><label>Level<select id=level><option>Easy<option selected>Medium<option>Hard</select></label></section>
 <button class=action id=drill>Start drill</button> <small>Uses the Win by setting. Replay keeps the same challenge.</small></section><section hidden id=ownership><p>FX3, Star Wars Pinball and Midnight are included. Shared tables count once. Check any other FX packs you own. Untick any table you want to sit out. Changes apply to the next Owned + free draw.</p><input id=find placeholder="Find a table or app" aria-label="Find a table"> <button id=add>Check shown</button> <button id=remove>Clear shown</button><div id=list></div></section><section hidden id=rules><p>Launch a fresh solo game on normal settings. Count the displayed ball when you first meet the selected condition. Bonus counts on the ball that earned it. A save or multiball stays on that stroke. Skip extra balls and balls beyond three. On Safe Cracker count fresh serves, even during timed play. On Goin’ Nuts count new groups, not individual drains. If the game ends early, a miss scores 5. Miss after three and write 5. Count shots across balls unless the card says otherwise. A named mode must actually start.</p><p>Use Objective for a drill. Before plunging, locate the shot, check the outlanes and watch a feed. Compare the return on the real machine. Treat score targets as experimental. A flagged prior score is a reference, not a Switch benchmark.</p><p>Each draw has equal difficulty counts. App-specific lists include unconfirmed DLC. Shared tables use one high score and one slot across all apps. Your last round stays on this device when browser storage is available.</p></section><section hidden id=targets>
@@ -297,7 +297,7 @@ function roomIndex(v){
  if(v.id){
  const exact=rooms.findIndex(r=>String(r.id)===String(v.id));if(exact>=0)return exact
  }
- return rooms.findIndex(r=>(!v.id||!r.id)&&r.name.toLowerCase()===v.name.toLowerCase())
+ return rooms.findIndex(r=>(!v.id||!r.id)&&r.name.toLowerCase()===v.name.toLowerCase()&&(!v.address||!r.address||norm(r.address)===norm(v.address)))
 }
 function roomMenu(){
  el('venues').innerHTML=rooms.map((v,i)=>'<option value="'+i+'">'+esc(v.name)+' · '+v.ids.length+(v.address&&rooms.some(r=>r!==v&&r.name===v.name)?' · '+esc(v.address):'')+'</option>').join('')||'<option>None yet</option>';
@@ -328,17 +328,25 @@ function parseLine(s){
  return {name,manufacturer,year,match:design(name,manufacturer,year)}
 }
 function parseShare(text){
- const rows=text.split(/[\r\n\u2028\u2029]+/).map(x=>x.trim()).filter(Boolean);
+ const rows=text.replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g,'').split(/[\r\n\u2028\u2029]+/).map(x=>x.trim().replace(/\s+/g,' ')).filter(Boolean);
+ const mapLink=/^(?:https?:\/\/)?(?:www\.)?pinballmap\.com\//i;
+ const link=rows.find(x=>mapLink.test(x))||'';
+ const id=link.match(/[?&#]by_location_id=(\d+)\b/i)?.[1];
+ const data=rows.filter(x=>!mapLink.test(x)&&!/^https?:\/\//i.test(x));
  let venue=null;
- const at=rows.findIndex(x=>/^https?:\/\/(?:www\.)?pinballmap\.com\/map\/?\?/i.test(x));
- if(at>=1&&at<=4&&!/\(.*[, ](?:19|20)\d{2}\)$/.test(rows[0])){
- const id=new URL(rows[at]).searchParams.get('by_location_id');
- if(/^\d+$/.test(id||'')){
- venue={id,name:rows[0],address:rows.slice(1,at).join(', ')};
- rows.splice(0,at+1)
+ // A street address after the venue is sufficient, even if iOS omitted the link.
+ const dated=x=>/\([^()]+[, ](?:19|20)\d{2}\)$/.test(x);
+ const street=x=>/^\d+[a-z-]*\s+.+/i.test(x)&&(/,.*[,]\s*[A-Z]{2}\b/i.test(x)||/\b(?:street|st|road|rd|parkway|pkwy|avenue|ave|dr|drive|blvd|boulevard|way|hwy|highway|ln|lane|pl|place|ct|court|suite)\b/i.test(x)||/\b[A-Z]{2} \d{5}(?:-\d{4})?$/i.test(x));
+ if(data.length>=2&&!dated(data[0])&&!dated(data[1])&&street(data[1])){
+ const name=data.shift(),parts=[data.shift()];
+ if(data.length&&/^[a-z .'-]+,\s*[a-z]{2}(?:\s+\d{5}(?:-\d{4})?)?$/i.test(data[0]))parts.push(data.shift());
+ if(data.length&&/^(?:[A-Z]{2} )?\d{5}(?:-\d{4})?$/.test(data[0]))parts.push(data.shift());
+ venue={name,address:parts.join(' ').replace(/,?\s+$/, ''),id}
+ }else if(id&&rows.indexOf(link)>=1&&rows.indexOf(link)<=4&&!rows.slice(0,rows.indexOf(link)).some(dated)){
+ const header=data.splice(0,rows.indexOf(link));
+ venue={name:header[0],address:header.slice(1).join(', '),id}
  }
- }
- return {venue,machines:rows.map(parseLine).filter(Boolean)}
+ return {venue,machines:data.map(parseLine).filter(Boolean)}
 }
 function saveShare(venue,machines){
  if(!machines.length)return false;
@@ -348,12 +356,12 @@ function saveShare(venue,machines){
  const ids=[...new Set(machines.map(r=>register(r.name,r.manufacturer,r.year)).filter(Boolean))];
  if(!ids.length)return false;
  if(previous&&!same(ids,previous.ids)&&!confirm('Update '+venue.name+' from '+previous.ids.length+' to '+ids.length+' machines?'))return false;
- place={...venue,address:venue.address||previous?.address||''};line=ids;
+ place={...venue,id:venue.id||previous?.id,address:venue.address||previous?.address||''};line=ids;
  rooms[i<0?rooms.length:i]={...place,ids:[...ids]};
  storeCabs();write('pg-rooms',rooms);
  const saved=read('pg-rooms',[])[i<0?rooms.length-1:i];
  const readBank=read('pg-cabs',{});
- const ok=saved?.id===venue.id&&same(ids,saved.ids)&&ids.every(id=>readBank[id]);
+ const ok=saved&&saved.id===place.id&&same(ids,saved.ids)&&ids.every(id=>readBank[id]);
  if(drawer.open)drawer.close();
  switchTab(true);
  el('roomMsg').textContent=venue.name+' · '+ids.length+' machines'+(ok?' saved on this device.':' loaded. Check device storage before leaving.');
@@ -370,7 +378,7 @@ el('batch').oninput=e=>{
 function reviewBatch(auto=false){
  const {venue,machines}=parseShare(el('batch').value);
  proposed=machines;pendingVenue=venue;
- if(auto&&venue&&machines.length&&machines.every(m=>m.year)&&saveShare(venue,machines))return;
+ if(auto&&venue&&machines.length&&saveShare(venue,machines))return;
  el('addMany').textContent=venue?'Save selected machines at '+venue.name:'Add selected machines';
  el('previewList').innerHTML=proposed.map((r,i)=>{
  const t=physical.find(t=>t.id===r.match);
@@ -379,7 +387,7 @@ function reviewBatch(auto=false){
  if(venue)el('previewList').innerHTML='<b>'+esc(venue.name)+'</b><br>'+esc(venue.address)+'<p>'+machines.length+' machines</p>'+el('previewList').innerHTML;
  el('addMany').hidden=!proposed.length
 };
-el('reviewList').onclick=()=>reviewBatch();
+el('reviewList').onclick=()=>reviewBatch(true);
 el('addMany').onclick=()=>{
  const selected=Array.from(document.querySelectorAll('[data-row]:checked'),b=>proposed[+b.dataset.row]);
  if(!selected.length)return;
